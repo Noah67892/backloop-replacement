@@ -29,20 +29,24 @@ h1{font-size:clamp(34px,5vw,48px);letter-spacing:-1.8px;margin:12px 0}
 .meta strong{font-size:13px;overflow-wrap:anywhere}
 .actions{display:flex;align-items:center;gap:12px;margin-top:20px;flex-wrap:wrap}
 button{background:var(--purple);color:white;border:0;padding:11px 16px;border-radius:9px;font-weight:650;cursor:pointer}
+button.secondary{background:#29344d}
 button:disabled{opacity:.6;cursor:wait}
+input[type=file]{display:block;width:100%;margin-top:12px;color:var(--muted);font-size:12px}
 a{color:#b7adff;text-decoration:none;font-size:13px}a:hover{text-decoration:underline}
 .wide{grid-column:1/-1}
 .notice{border-left:3px solid var(--purple);padding:12px 14px;background:#171a31;border-radius:0 9px 9px 0;color:var(--muted);font-size:12px;line-height:1.6;margin-top:16px}
+#certFeedback{margin-top:10px;min-height:20px}
 footer{color:#71809b;text-align:center;font-size:12px;padding:24px;border-top:1px solid #20283a}
 @media(max-width:700px){header{padding:0 20px}main{margin:38px auto}.grid{grid-template-columns:1fr}.wide{grid-column:auto}.meta{grid-template-columns:1fr 1fr}}
 </style>
+<script src="https://cdn.jsdelivr.net/npm/node-forge@1.3.1/dist/forge.min.js"></script>
 </head>
 <body>
 <header><div class="brand">↗ Backloop<span> 2.0</span></div><div class="pill">Management dashboard</div></header>
 <main>
   <div class="eyebrow">Overview</div>
   <h1>Certificate management, simplified.</h1>
-  <p class="lead">A central place to view service health and certificate metadata. Your dashboard checks the Backloop API live.</p>
+  <p class="lead">Check service health and inspect public certificate metadata. Certificate files are read locally in this browser; their contents are not sent to the Backloop API.</p>
 
   <section class="grid" aria-label="Backloop overview">
     <article class="panel">
@@ -54,20 +58,25 @@ footer{color:#71809b;text-align:center;font-size:12px;padding:24px;border-top:1p
 
     <article class="panel">
       <h2>Certificate inventory</h2>
-      <div class="value" id="certState">Checking…</div>
-      <p class="muted" id="certMessage">Loading certificate metadata.</p>
+      <div class="value" id="certState">No certificate loaded</div>
+      <p class="muted" id="certMessage">Choose a public .cer, .crt or .pem certificate to read its details.</p>
       <div class="meta">
         <div><small>Issuer</small><strong id="issuer">—</strong></div>
-        <div><small>Common name</small><strong id="commonName">—</strong></div>
+        <div><small>Subject common name</small><strong id="commonName">—</strong></div>
         <div><small>Expiry</small><strong id="expiry">—</strong></div>
-        <div><small>Domains listed</small><strong id="domains">—</strong></div>
+        <div><small>DNS names</small><strong id="domains">—</strong></div>
       </div>
-      <div class="notice">No certificate is currently registered. This dashboard displays public metadata only; it does not upload or distribute private signing keys.</div>
+      <input id="certificateFile" type="file" accept=".cer,.crt,.pem,application/x-pem-file">
+      <div class="actions">
+        <button id="clearCertificate" class="secondary" type="button">Clear saved metadata</button>
+      </div>
+      <p class="muted" id="certFeedback" role="status">Metadata is saved only in this browser on this device.</p>
+      <div class="notice">Only select a public certificate file. Do not select .p12/.pfx files or anything containing a private key. The certificate file itself is never uploaded; only the extracted display fields are saved locally.</div>
     </article>
 
     <article class="panel wide">
       <h2>What's available</h2>
-      <p class="muted">The API currently provides service status and a certificate-metadata placeholder. Expiry calculations and certificate records can be added once a safe metadata source is defined.</p>
+      <p class="muted">The API currently provides service status. Certificate metadata is parsed in your browser and stored locally, so it is not shared with the server or synced to other devices.</p>
       <div class="actions">
         <a href="https://github.com/Noah67892/backloop-replacement" target="_blank" rel="noreferrer">Website source on GitHub ↗</a>
         <a href="https://backloop-api.noahthegamer21.workers.dev" target="_blank" rel="noreferrer">Backloop API ↗</a>
@@ -78,54 +87,119 @@ footer{color:#71809b;text-align:center;font-size:12px;padding:24px;border-top:1p
 <footer>Backloop 2.0 · Independent project</footer>
 <script>
 const API = "https://backloop-api.noahthegamer21.workers.dev";
+const STORAGE_KEY = "backloop-public-certificate-metadata-v1";
 const $ = id => document.getElementById(id);
 
-async function refreshDashboard() {
+function showCertificate(data) {
+  $("certState").textContent = data ? "Metadata loaded" : "No certificate loaded";
+  $("certMessage").textContent = data ? "Public certificate details were read locally." : "Choose a public .cer, .crt or .pem certificate to read its details.";
+  $("issuer").textContent = data?.issuer || "—";
+  $("commonName").textContent = data?.commonName || "—";
+  $("expiry").textContent = data?.expiresAt ? new Date(data.expiresAt).toLocaleString() : "—";
+  $("domains").textContent = data?.domains?.length ? data.domains.join(", ") : "None listed";
+}
+
+function restoreCertificate() {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    showCertificate(saved ? JSON.parse(saved) : null);
+  } catch {
+    localStorage.removeItem(STORAGE_KEY);
+    showCertificate(null);
+  }
+}
+
+function getAttribute(cert, name) {
+  const field = cert.getField(name);
+  return field && field.value ? String(field.value) : "";
+}
+
+async function readCertificate(file) {
+  if (!file) return;
+  if (file.size > 2 * 1024 * 1024) throw new Error("That file is too large. Choose a certificate under 2 MB.");
+  if (!window.forge) throw new Error("The certificate parser did not load. Refresh the page and try again.");
+
+  const text = await file.text();
+  if (/-----BEGIN [^-]*PRIVATE KEY-----/i.test(text) || /-----BEGIN ENCRYPTED PRIVATE KEY-----/i.test(text)) {
+    throw new Error("Private-key files are not supported. Choose a public certificate only.");
+  }
+
+  let cert;
+  const pemMatch = text.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/);
+  if (pemMatch) {
+    cert = forge.pki.certificateFromPem(pemMatch[0]);
+  } else {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 8192) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    }
+    cert = forge.pki.certificateFromAsn1(forge.asn1.fromDer(binary));
+  }
+
+  const issuer = getAttribute(cert.issuer, "CN") || cert.issuer.attributes.map(a => a.value).join(", ") || "Not listed";
+  const commonName = getAttribute(cert.subject, "CN") || "Not listed";
+  const san = cert.getExtension("subjectAltName");
+  const domains = san?.altNames
+    ? [...new Set(san.altNames.filter(a => a.type === 2).map(a => a.value).filter(Boolean))]
+    : [];
+  if (!domains.length && commonName !== "Not listed") domains.push(commonName);
+
+  return {
+    issuer,
+    commonName,
+    expiresAt: cert.validity.notAfter.toISOString(),
+    domains
+  };
+}
+
+$("certificateFile").addEventListener("change", async event => {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  $("certFeedback").textContent = "Reading certificate locally…";
+  try {
+    const metadata = await readCertificate(file);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(metadata));
+    showCertificate(metadata);
+    $("certFeedback").textContent = "Certificate metadata saved in this browser only. The file was not uploaded.";
+  } catch (error) {
+    $("certFeedback").textContent = error.message || "Could not read that certificate file.";
+  } finally {
+    event.target.value = "";
+  }
+});
+
+$("clearCertificate").addEventListener("click", () => {
+  localStorage.removeItem(STORAGE_KEY);
+  showCertificate(null);
+  $("certFeedback").textContent = "Saved certificate metadata cleared from this browser.";
+});
+
+async function refreshStatus() {
   const button = $("refresh");
   button.disabled = true;
   button.textContent = "Refreshing…";
   $("status").textContent = "Checking connection…";
   $("statusDot").style.background = "#aab3c8";
   try {
-    const [statusResponse, certResponse] = await Promise.all([
-      fetch(API + "/api/status", {cache:"no-store"}),
-      fetch(API + "/api/certificate-info", {cache:"no-store"})
-    ]);
-    if (!statusResponse.ok || !certResponse.ok) throw new Error("API returned an error");
-    const statusData = await statusResponse.json();
-    const certData = await certResponse.json();
-
-    $("status").textContent = (statusData.status || "unknown").toUpperCase();
-    $("statusMessage").textContent = statusData.name + " · version " + statusData.version;
-    $("statusDot").style.background = statusData.status === "online" ? "#55d99a" : "#ff7c89";
-
-    const info = certData.info || {};
-    const issuer = info.issuer?.commonName;
-    const commonName = info.domains?.commonName;
-    const names = Array.isArray(commonName) ? commonName : (commonName ? [commonName] : []);
-    $("certState").textContent = certData.status === "no-certificate" ? "No certificate" : "Metadata available";
-    $("certMessage").textContent = certData.status === "no-certificate" ? "There are no certificate records yet." : "Certificate metadata received from the API.";
-    $("issuer").textContent = issuer || "Not available";
-    $("commonName").textContent = names[0] || "Not available";
-    $("expiry").textContent = certData.expiresAt ? new Date(certData.expiresAt).toLocaleDateString() : "Not available";
-    $("domains").textContent = String(names.length);
-  } catch (error) {
+    const response = await fetch(API + "/api/status", {cache:"no-store"});
+    if (!response.ok) throw new Error("API returned an error");
+    const data = await response.json();
+    $("status").textContent = (data.status || "unknown").toUpperCase();
+    $("statusMessage").textContent = data.name + " · version " + data.version;
+    $("statusDot").style.background = data.status === "online" ? "#55d99a" : "#ff7c89";
+  } catch {
     $("status").textContent = "OFFLINE";
     $("statusMessage").textContent = "Could not retrieve data from the Backloop API.";
     $("statusDot").style.background = "#ff7c89";
-    $("certState").textContent = "Unavailable";
-    $("certMessage").textContent = "Certificate metadata could not be loaded.";
-    $("issuer").textContent = "—";
-    $("commonName").textContent = "—";
-    $("expiry").textContent = "—";
-    $("domains").textContent = "—";
   } finally {
     button.disabled = false;
     button.textContent = "Refresh status";
   }
 }
-$("refresh").addEventListener("click", refreshDashboard);
-refreshDashboard();
+$("refresh").addEventListener("click", refreshStatus);
+restoreCertificate();
+refreshStatus();
 </script>
 </body>
 </html>
