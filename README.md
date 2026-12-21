@@ -6,7 +6,7 @@ Backloop provides the TLS certificate pack used by Feather's local HTTPS install
 
 Feather requests:
 
-`https://backloop.dev/pack.json`
+`https://backloop-api.noahthegamer21.workers.dev/pack.json`
 
 The response must contain:
 
@@ -28,7 +28,7 @@ Configure these secrets on the `backloop-api` Worker:
 - `BACKLOOP_ISSUER_CN` — certificate issuer common name
 - `BACKLOOP_DOMAIN_CN` — certificate subject common name (for example, the wildcard hostname)
 
-The `/pack.json` route intentionally returns HTTP 503 until all five values exist. `/api/status` remains available and reports whether the pack is configured.
+The public `/pack.json` route intentionally returns HTTP 503 until all five values exist. `/api/status` remains available and reports whether the pack is configured.
 
 ## Important security note
 
