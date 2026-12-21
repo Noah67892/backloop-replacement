@@ -1,6 +1,6 @@
 # Backloop
 
-Backloop provides the TLS certificate pack used by Feather's local HTTPS installation server.
+Backloop provides the TLS certificate pack used by Feather's local HTTPS installation server. WARNING CURRENTLY BROKEN
 
 ## Feather integration
 
